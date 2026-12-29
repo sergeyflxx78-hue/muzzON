@@ -34,6 +34,72 @@ function pushHistory(track) {
   save();
 }
 
+/* ---------- локальные файлы с телефона (IndexedDB) ---------- */
+let idbDb = null;
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    if (idbDb) return resolve(idbDb);
+    if (!('indexedDB' in window)) return reject(new Error('no indexedDB'));
+    const req = indexedDB.open('muzzon-files', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('files');
+    req.onsuccess = () => { idbDb = req.result; resolve(idbDb); };
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbPut(id, blob) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('files', 'readwrite');
+    tx.objectStore('files').put(blob, id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function idbGet(id) {
+  try {
+    const db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const r = db.transaction('files').objectStore('files').get(id);
+      r.onsuccess = () => resolve(r.result || null);
+      r.onerror = () => reject(r.error);
+    });
+  } catch (e) { return null; }
+}
+async function idbDel(id) {
+  try {
+    const db = await idbOpen();
+    await new Promise((resolve) => {
+      const tx = db.transaction('files', 'readwrite');
+      tx.objectStore('files').delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (e) { /* ignore */ }
+}
+const fileReferenced = (fid) =>
+  state.liked.some((t) => t.fileId === fid) || state.playlists.some((p) => p.tracks.some((t) => t.fileId === fid));
+async function cleanupFile(fid) { if (fid && !fileReferenced(fid)) await idbDel(fid); }
+const localUrls = new Map();
+async function srcForTrack(track) {
+  if (!track.fileId) return track.preview || null;
+  if (localUrls.has(track.fileId)) return localUrls.get(track.fileId);
+  const blob = await idbGet(track.fileId);
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  localUrls.set(track.fileId, url);
+  return url;
+}
+function probeDuration(file) {
+  return new Promise((resolve, reject) => {
+    const a = new Audio();
+    const u = URL.createObjectURL(file);
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => { const d = a.duration; URL.revokeObjectURL(u); isFinite(d) ? resolve(Math.round(d)) : reject(new Error('no duration')); };
+    a.onerror = () => { URL.revokeObjectURL(u); reject(new Error('bad audio')); };
+    a.src = u;
+  });
+}
+
 /* ---------- обложки-заглушки для треков без картинки ---------- */
 const coverCache = new Map();
 function coverOf(t) {
@@ -89,6 +155,29 @@ async function loadChart() {
   if (!ordered.length) throw new Error('no playable chart tracks');
   return ordered;
 }
+/* ---------- Audius: полные треки независимых артистов (стрим без обрезки) ---------- */
+const AUDIUS_APP = 'muzzON';
+function normAudius(t) {
+  return {
+    id: 'au' + t.id,
+    title: t.title || 'Без названия',
+    artist: t.user?.name || 'Audius',
+    album: t.genre || 'Audius',
+    cover: t.artwork?.['480x480'] || t.artwork?.['150x150'] || t.user?.profile_picture?.['480x480'] || '',
+    preview: `https://api.audius.co/v1/tracks/${t.id}/stream?app_name=${AUDIUS_APP}`,
+    duration: Math.round(t.duration || 0),
+    full: true,
+  };
+}
+async function audiusTrending(limit = 24) {
+  const j = await fetchJSON(`https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP}&limit=${limit}`);
+  return (j.data || []).map(normAudius);
+}
+async function audiusSearch(q, limit = 20) {
+  const j = await fetchJSON(`https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(q)}&app_name=${AUDIUS_APP}&limit=${limit}`);
+  return (j.data || []).map(normAudius);
+}
+
 function fallbackTracks() {
   return Array.from({ length: 12 }, (_, i) => ({
     id: 'demo' + (i + 1),
@@ -107,7 +196,7 @@ audio.preload = 'metadata';
 let queueTracks = [], queueIndex = -1, queueName = 'Рекомендации';
 let shuffle = false, repeatMode = 0; // 0 выкл, 1 все, 2 один
 let currentTrack = null, chartsReady = false;
-let chartTracks = [], recoTracks = [], allPool = [];
+let chartTracks = [], recoTracks = [], allPool = [], audiusTracks = [];
 let currentView = 'home', currentDetail = null; // 'liked' | playlistId
 
 const queues = new Map();
@@ -131,6 +220,7 @@ function trackRow(t, qid, i, from = '') {
     <img src="${esc(coverOf(t))}" alt="" loading="lazy">
     <div class="meta"><strong>${esc(t.title)}</strong><small>${esc(t.artist)}</small></div>
     ${playing && !audio.paused ? eqHtml() : ''}
+    ${t.full ? '<span class="full-badge">FULL</span>' : ''}
     ${t.duration ? `<span class="dur">${fmt(t.duration)}</span>` : ''}
     <button class="more" data-options data-track='${esc(JSON.stringify(t))}' data-from="${esc(from)}" aria-label="Действия с треком">•••</button>
   </div>`;
@@ -197,6 +287,11 @@ function renderHome() {
     html += `<section class="section"><div class="section-head"><h2>Популярное сейчас</h2><small>iTunes · топ-50 RU</small></div>
       <div class="hscroll">${chartTracks.slice(0, 16).map((t, i) => trackCard(t, cid, i)).join('')}</div></section>`;
   }
+  if (audiusTracks.length) {
+    const aid = registerQueue(audiusTracks);
+    html += `<section class="section"><div class="section-head"><h2>Полные треки</h2><small>Audius · без 30-сек превью</small></div>
+      <div class="hscroll">${audiusTracks.slice(0, 16).map((t, i) => trackCard(t, aid, i)).join('')}</div></section>`;
+  }
   $('#home-content').innerHTML = html;
   $('#home-status')?.remove();
 }
@@ -204,7 +299,10 @@ function renderHome() {
 async function loadCatalog() {
   const status = $('#home-status');
   try {
-    chartTracks = await loadChart();
+    const [chartRes, audiusRes] = await Promise.allSettled([loadChart(), audiusTrending(24)]);
+    if (audiusRes.status === 'fulfilled') audiusTracks = audiusRes.value;
+    if (chartRes.status === 'rejected') throw chartRes.reason;
+    chartTracks = chartRes.value;
     allPool = chartTracks.slice();
     // персонализация: добираем треки любимых артистов
     const fav = topArtists(state.liked.length ? state.liked : state.history, 2);
@@ -261,17 +359,29 @@ async function runSearch(q) {
   if (!q) { renderSearchHome(); return; }
   box.innerHTML = '<div class="spinner"></div>';
   try {
-    const tracks = await searchCatalog(q);
+    const [itRes, auRes] = await Promise.allSettled([searchCatalog(q), audiusSearch(q, 20)]);
     if ($('#search-input').value.trim() !== q) return; // запрос устарел
-    if (!tracks.length) {
+    if (itRes.status === 'rejected' && auRes.status === 'rejected') throw new Error('both catalogs failed');
+    const tracks = itRes.status === 'fulfilled' ? itRes.value : [];
+    const auTracks = auRes.status === 'fulfilled' ? auRes.value : [];
+    if (!tracks.length && !auTracks.length) {
       box.innerHTML = `<div class="empty"><span class="big">⌕</span>Ничего не нашлось по «${esc(q)}».<br>Попробуй другое название или артиста.</div>`;
       return;
     }
     state.queries = [q, ...state.queries.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
     save();
-    const id = registerQueue(tracks);
-    box.innerHTML = `<div class="section-head"><h2>Результаты</h2><small>${tracks.length} треков · превью 30 сек</small></div>
-      <div class="rows">${tracks.map((t, i) => trackRow(t, id, i)).join('')}</div>`;
+    let html = '';
+    if (tracks.length) {
+      const id = registerQueue(tracks);
+      html += `<div class="section-head"><h2>Результаты</h2><small>${tracks.length} · iTunes, превью 30 сек</small></div>
+        <div class="rows">${tracks.map((t, i) => trackRow(t, id, i)).join('')}</div>`;
+    }
+    if (auTracks.length) {
+      const aid = registerQueue(auTracks);
+      html += `<section class="section"><div class="section-head"><h2>Полные треки</h2><small>Audius · целиком</small></div>
+        <div class="rows">${auTracks.map((t, i) => trackRow(t, aid, i)).join('')}</div></section>`;
+    }
+    box.innerHTML = html;
   } catch (e) {
     box.innerHTML = `<div class="empty"><span class="big">⚠︎</span>Не удалось выполнить поиск.<br>Проверь интернет и попробуй ещё раз.</div>`;
   }
@@ -304,7 +414,7 @@ function renderLibrary() {
       <div><strong>${esc(p.name)}</strong><small>${p.tracks.length ? p.tracks.length + ' треков' : 'Пустой плейлист'}</small></div>
       <span class="chev">›</span>
     </button>`).join('');
-  html += `<button class="ghost-btn" id="lib-add-track" style="width:100%;margin-top:18px">＋ Добавить свой трек по ссылке</button>
+  html += `<button class="ghost-btn" id="lib-add-track" style="width:100%;margin-top:18px">＋ Добавить трек: файл с телефона или ссылка</button>
     <button class="ghost-btn" id="lib-new-playlist" style="width:100%;margin-top:10px">＋ Новый плейлист</button>`;
   $('#library-content').innerHTML = html;
   $('#lib-add-track').onclick = openAddTrackSheet;
@@ -370,7 +480,16 @@ function openCreatePlaylistSheet(afterCreateTrack = null) {
 }
 
 function openAddTrackSheet() {
-  openSheet(`<h2>Свой трек</h2><p class="hintline">Прямая ссылка на MP3/aac-файл. Трек попадёт в «Моя музыка» и будет доступен офлайн в этом браузере, пока не очистишь данные.</p>
+  openSheet(`<h2>Добавить трек</h2><p class="hintline">Файл с телефона играет целиком и сохраняется в браузере. По ссылке — любой прямой MP3/AAC.</p>
+    <button class="sheet-item" id="add-from-file"><span style="font-size:20px">📁</span><span>Файл с телефона<small>MP3, FLAC, M4A — можно несколько сразу</small></span></button>
+    <button class="sheet-item" id="add-from-url"><span style="font-size:20px">🔗</span><span>Прямая ссылка<small>MP3/AAC по URL</small></span></button>
+    <button class="sheet-item" data-close-sheet>Отмена</button>`);
+  $('#add-from-file').onclick = () => { closeSheet(); $('#file-input').click(); };
+  $('#add-from-url').onclick = openAddByUrlSheet;
+}
+
+function openAddByUrlSheet() {
+  openSheet(`<h2>Свой трек по ссылке</h2><p class="hintline">Прямая ссылка на MP3/aac-файл. Трек попадёт в «Моя музыка» и будет доступен офлайн в этом браузере, пока не очистишь данные.</p>
     <input class="field" id="at-title" placeholder="Название трека" maxlength="80">
     <input class="field" id="at-artist" placeholder="Артист" maxlength="80">
     <input class="field" id="at-url" placeholder="https://…/track.mp3" inputmode="url">
@@ -382,7 +501,7 @@ function openAddTrackSheet() {
     let ok = false;
     try { const u = new URL(url); ok = u.protocol === 'http:' || u.protocol === 'https:'; } catch (e) { /* ignore */ }
     if (!title || !ok) { toast('Укажи название и прямую http(s)-ссылку на файл'); return; }
-    const track = { id: 'u' + uid(), title, artist, album: '', cover: '', preview: url, duration: 0 };
+    const track = { id: 'u' + uid(), title, artist, album: '', cover: '', preview: url, duration: 0, full: true };
     const p = ensureMyMusic();
     if (!p.tracks.some((t) => t.id === track.id)) p.tracks.unshift(track);
     save(); renderLibrary(); closeSheet();
@@ -418,7 +537,7 @@ function openTrackSheet(track, from = '') {
   };
   $('[data-sheet-remove]').onclick = () => {
     const p = state.playlists.find((x) => x.id === from);
-    if (p) { p.tracks = p.tracks.filter((t) => t.id !== track.id); save(); }
+    if (p) { p.tracks = p.tracks.filter((t) => t.id !== track.id); save(); cleanupFile(track.fileId); }
     closeSheet(); renderLibrary(); renderPlaylistDetail(currentDetail); toast('Удалено из плейлиста');
   };
   $('[data-sheet-add]').onclick = () => openAddToPlaylistSheet(track);
@@ -443,6 +562,7 @@ function openAddToPlaylistSheet(track) {
       const has = p.tracks.some((t) => t.id === track.id);
       p.tracks = has ? p.tracks.filter((t) => t.id !== track.id) : [track, ...p.tracks];
       save(); renderLibrary();
+      if (has) cleanupFile(track.fileId);
       toast(has ? `Удалено из «${p.name}»` : `Добавлено в «${p.name}»`);
       openAddToPlaylistSheet(track);
     };
@@ -455,7 +575,9 @@ function confirmDeletePlaylist(id) {
   openSheet(`<h2>Удалить плейлист?</h2><p class="hintline">«${esc(p.name)}» будет удалён безвозвратно. Сами треки останутся в любимых и общей выдаче.</p>
     <div class="sheet-actions"><button class="btn" data-close-sheet>Отмена</button><button class="btn danger-ghost" id="del-pl">Удалить</button></div>`);
   $('#del-pl').onclick = () => {
+    const orphanFiles = (p.tracks || []).map((t) => t.fileId).filter(Boolean);
     state.playlists = state.playlists.filter((x) => x.id !== id);
+    orphanFiles.forEach((fid) => cleanupFile(fid));
     save(); closeSheet(); renderLibrary(); switchTab('library');
     toast('Плейлист удалён');
   };
@@ -472,8 +594,13 @@ function playAt(index) {
   queueIndex = index;
   currentTrack = queueTracks[index];
   if (!currentTrack) return;
-  audio.src = currentTrack.preview;
-  audio.play().catch(() => toast('Не удалось запустить трек — проверь интернет'));
+  const playingTrack = currentTrack;
+  srcForTrack(playingTrack).then((src) => {
+    if (currentTrack !== playingTrack) return; // за это время уже выбрали другой трек
+    if (!src) { toast('Источник трека не найден в хранилище браузера'); nextTrack(false); return; }
+    audio.src = src;
+    audio.play().catch(() => toast('Не удалось запустить трек — проверь интернет'));
+  });
   pushHistory(currentTrack);
   updatePlayerUI();
   openPlayer(false);
@@ -715,6 +842,39 @@ $('#search-input').addEventListener('keydown', (e) => {
 $('#search-clear').onclick = () => { $('#search-input').value = ''; renderSearchHome(); $('#search-input').focus(); };
 $('#btn-new-playlist').onclick = () => openCreatePlaylistSheet();
 $('#btn-add-track').onclick = openAddTrackSheet;
+
+/* импорт файлов с телефона: сохраняем Blob в IndexedDB, метаданные — в localStorage */
+$('#file-input').addEventListener('change', async (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  const p = ensureMyMusic();
+  const added = [];
+  let unsaved = false;
+  for (const f of files) {
+    const id = 'lf' + uid();
+    const track = {
+      id, fileId: id,
+      title: f.name.replace(/\.[^.]+$/, '') || 'Мой трек',
+      artist: 'С телефона', album: '', cover: '', preview: '', duration: 0, full: true,
+    };
+    try { await idbPut(id, f); } catch (err) {
+      // IndexedDB недоступен (приватный режим и т.п.) — играем только в этой сессии
+      unsaved = true;
+      track.preview = URL.createObjectURL(f);
+      delete track.fileId;
+    }
+    try { track.duration = await probeDuration(f); } catch (err) { /* длительность необязательна */ }
+    p.tracks.unshift(track);
+    added.push(track);
+  }
+  save(); renderLibrary();
+  if (currentView === 'playlist') renderPlaylistDetail(currentDetail);
+  toast(unsaved
+    ? 'Файлы не удалось сохранить в браузере — они доступны только до перезагрузки страницы'
+    : added.length === 1 ? `Добавлен трек «${added[0].title}»` : `Добавлено треков: ${added.length}`);
+  playTracks(p.tracks, 0, p.name);
+});
 
 /* ---------- старт ---------- */
 renderLibrary();

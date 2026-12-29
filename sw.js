@@ -1,4 +1,4 @@
-const CACHE = 'muzzon-v1';
+const CACHE = 'muzzon-v2';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icons/icon.svg'];
 
 self.addEventListener('install', (e) => {
