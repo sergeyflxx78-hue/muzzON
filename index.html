@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0e13">
+  <meta name="description" content="muzzON — личный стриминговый плеер с рекомендациями и плейлистами">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg">
+  <link rel="apple-touch-icon" href="icons/icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <title>muzzON — музыка для себя</title>
+</head>
+<body>
+<div class="phone">
+  <main id="app">
+    <!-- HOME -->
+    <section class="view active" id="view-home">
+      <header class="topbar">
+        <div class="logo"><span class="logo-mark">≋</span><div><strong>muzzON</strong><small>музыка для себя</small></div></div>
+        <button class="icon-btn" id="btn-add-track" aria-label="Добавить свой трек" title="Добавить свой трек по ссылке">＋</button>
+      </header>
+      <div id="home-content">
+        <p class="hint" id="home-status">Загружаем рекомендации…</p>
+      </div>
+    </section>
+
+    <!-- SEARCH -->
+    <section class="view" id="view-search">
+      <header class="topbar"><h1>Поиск</h1></header>
+      <label class="search-box">
+        <span aria-hidden="true">⌕</span>
+        <input id="search-input" type="search" placeholder="Песни, артисты, альбомы…" autocomplete="off">
+        <button id="search-clear" class="clear-btn" aria-label="Очистить">✕</button>
+      </label>
+      <div id="search-content"></div>
+    </section>
+
+    <!-- LIBRARY -->
+    <section class="view" id="view-library">
+      <header class="topbar">
+        <h1>Библиотека</h1>
+        <button class="icon-btn" id="btn-new-playlist" aria-label="Новый плейлист" title="Новый плейлист">＋</button>
+      </header>
+      <div id="library-content"></div>
+    </section>
+
+    <!-- PLAYLIST DETAIL -->
+    <section class="view" id="view-playlist">
+      <div id="playlist-content"></div>
+    </section>
+  </main>
+
+  <!-- MINI PLAYER -->
+  <div id="miniplayer" class="miniplayer" hidden>
+    <img id="mini-cover" alt="">
+    <div class="mini-meta"><strong id="mini-title"></strong><small id="mini-artist"></small></div>
+    <button id="mini-like" class="icon-btn plain" aria-label="Нравится">♡</button>
+    <button id="mini-toggle" class="play-btn" aria-label="Играть или пауза">▶</button>
+    <div class="mini-progress"><span id="mini-progress-bar"></span></div>
+  </div>
+
+  <!-- BOTTOM NAV -->
+  <nav class="tabbar">
+    <button data-tab="home" class="tab active"><span>⌂</span>Главная</button>
+    <button data-tab="search" class="tab"><span>⌕</span>Поиск</button>
+    <button data-tab="library" class="tab"><span>☰</span>Библиотека</button>
+  </nav>
+
+  <!-- FULL PLAYER -->
+  <div id="player" class="player" aria-hidden="true">
+    <div class="player-bg" id="player-bg"></div>
+    <header class="player-top">
+      <button id="player-close" class="icon-btn plain" aria-label="Закрыть">⌄</button>
+      <div><small>Играет из</small><strong id="player-from">Рекомендации</strong></div>
+      <button id="player-more" class="icon-btn plain" aria-label="Ещё">•••</button>
+    </header>
+    <img id="player-cover" class="player-cover" alt="Обложка трека">
+    <div class="player-meta">
+      <div><h2 id="player-title"></h2><p id="player-artist"></p></div>
+      <button id="player-like" class="icon-btn plain lg" aria-label="Нравится">♡</button>
+    </div>
+    <input id="player-progress" type="range" min="0" max="1000" value="0" aria-label="Позиция трека">
+    <div class="times"><span id="player-current">0:00</span><span id="player-left">-0:30</span></div>
+    <div class="controls">
+      <button id="btn-shuffle" class="ctrl" aria-label="Перемешать">⇄</button>
+      <button id="btn-prev" class="ctrl big" aria-label="Предыдущий">⏮</button>
+      <button id="btn-toggle" class="ctrl main" aria-label="Играть или пауза">▶</button>
+      <button id="btn-next" class="ctrl big" aria-label="Следующий">⏭</button>
+      <button id="btn-repeat" class="ctrl" aria-label="Повтор">↻</button>
+    </div>
+    <button id="player-to-playlist" class="add-btn">＋ Добавить в плейлист</button>
+    <div class="queue-wrap">
+      <h3>Далее в очереди</h3>
+      <div id="player-queue"></div>
+    </div>
+  </div>
+
+  <!-- GENERIC SHEET -->
+  <div id="sheet-backdrop" class="backdrop" hidden></div>
+  <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true">
+    <div class="sheet-grip"></div>
+    <div id="sheet-content"></div>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "muzzON — музыка для себя",
+  "short_name": "muzzON",
+  "description": "Личный стриминговый плеер с рекомендациями и плейлистами",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#0e0e13",
+  "theme_color": "#0e0e13",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
