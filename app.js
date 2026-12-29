@@ -178,6 +178,34 @@ async function audiusSearch(q, limit = 20) {
   return (j.data || []).map(normAudius);
 }
 
+/* ---------- Internet Archive: полные MP3 из CC/PD-коллекций, без ключа ---------- */
+const iaText = (x) => Array.isArray(x) ? x.join(', ') : String(x || '');
+async function iaSearch(q, limit = 8) {
+  const query = encodeURIComponent(`mediatype:audio AND (${q})`);
+  const j = await fetchJSON(`https://archive.org/advancedsearch.php?q=${query}&fl[]=identifier&fl[]=title&fl[]=creator&sort[]=downloads desc&rows=${limit}&output=json`);
+  const docs = j.response?.docs || [];
+  const settled = await Promise.allSettled(docs.map(async (d) => {
+    const meta = await fetchJSON(`https://archive.org/metadata/${encodeURIComponent(d.identifier)}`);
+    const files = (meta.files || [])
+      .filter((f) => /\.mp3$/i.test(f.name || ''))
+      .sort((a, b) => (parseInt(b.size || '0', 10) - parseInt(a.size || '0', 10)));
+    const file = files[0];
+    if (!file) throw new Error('no mp3 in item');
+    const path = file.name.split('/').map(encodeURIComponent).join('/');
+    return {
+      id: 'ia' + d.identifier,
+      title: iaText(d.title) || file.name.replace(/\.mp3$/i, ''),
+      artist: iaText(d.creator) || 'Internet Archive',
+      album: 'Internet Archive · CC/PD',
+      cover: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+      preview: `https://archive.org/download/${encodeURIComponent(d.identifier)}/${path}`,
+      duration: 0,
+      full: true,
+    };
+  }));
+  return settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+}
+
 function fallbackTracks() {
   return Array.from({ length: 12 }, (_, i) => ({
     id: 'demo' + (i + 1),
@@ -283,14 +311,14 @@ function renderHome() {
     html += `<section class="section"><div class="section-head"><h2>Недавно слушали</h2></div>
       <div class="rows">${state.history.slice(0, 6).map((t, i) => trackRow(t, hid, i)).join('')}</div></section>`;
   }
-  if (chartTracks.length) {
-    html += `<section class="section"><div class="section-head"><h2>Популярное сейчас</h2><small>iTunes · топ-50 RU</small></div>
-      <div class="hscroll">${chartTracks.slice(0, 16).map((t, i) => trackCard(t, cid, i)).join('')}</div></section>`;
-  }
   if (audiusTracks.length) {
     const aid = registerQueue(audiusTracks);
-    html += `<section class="section"><div class="section-head"><h2>Полные треки</h2><small>Audius · без 30-сек превью</small></div>
+    html += `<section class="section"><div class="section-head"><h2>Полные треки</h2><small>Audius · целиком, без превью</small></div>
       <div class="hscroll">${audiusTracks.slice(0, 16).map((t, i) => trackCard(t, aid, i)).join('')}</div></section>`;
+  }
+  if (chartTracks.length) {
+    html += `<section class="section"><div class="section-head"><h2>Популярное сейчас</h2><small>iTunes · топ-50 RU, превью 30 сек</small></div>
+      <div class="hscroll">${chartTracks.slice(0, 16).map((t, i) => trackCard(t, cid, i)).join('')}</div></section>`;
   }
   $('#home-content').innerHTML = html;
   $('#home-status')?.remove();
@@ -359,27 +387,33 @@ async function runSearch(q) {
   if (!q) { renderSearchHome(); return; }
   box.innerHTML = '<div class="spinner"></div>';
   try {
-    const [itRes, auRes] = await Promise.allSettled([searchCatalog(q), audiusSearch(q, 20)]);
+    const [auRes, iaRes, itRes] = await Promise.allSettled([audiusSearch(q, 20), iaSearch(q, 8), searchCatalog(q)]);
     if ($('#search-input').value.trim() !== q) return; // запрос устарел
-    if (itRes.status === 'rejected' && auRes.status === 'rejected') throw new Error('both catalogs failed');
-    const tracks = itRes.status === 'fulfilled' ? itRes.value : [];
+    if (auRes.status === 'rejected' && iaRes.status === 'rejected' && itRes.status === 'rejected') throw new Error('all catalogs failed');
     const auTracks = auRes.status === 'fulfilled' ? auRes.value : [];
-    if (!tracks.length && !auTracks.length) {
+    const iaTracks = iaRes.status === 'fulfilled' ? iaRes.value : [];
+    const tracks = itRes.status === 'fulfilled' ? itRes.value : [];
+    if (!auTracks.length && !iaTracks.length && !tracks.length) {
       box.innerHTML = `<div class="empty"><span class="big">⌕</span>Ничего не нашлось по «${esc(q)}».<br>Попробуй другое название или артиста.</div>`;
       return;
     }
     state.queries = [q, ...state.queries.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
     save();
     let html = '';
-    if (tracks.length) {
-      const id = registerQueue(tracks);
-      html += `<div class="section-head"><h2>Результаты</h2><small>${tracks.length} · iTunes, превью 30 сек</small></div>
-        <div class="rows">${tracks.map((t, i) => trackRow(t, id, i)).join('')}</div>`;
-    }
     if (auTracks.length) {
       const aid = registerQueue(auTracks);
-      html += `<section class="section"><div class="section-head"><h2>Полные треки</h2><small>Audius · целиком</small></div>
-        <div class="rows">${auTracks.map((t, i) => trackRow(t, aid, i)).join('')}</div></section>`;
+      html += `<div class="section-head"><h2>Полные треки</h2><small>Audius · целиком</small></div>
+        <div class="rows">${auTracks.map((t, i) => trackRow(t, aid, i)).join('')}</div>`;
+    }
+    if (iaTracks.length) {
+      const iid = registerQueue(iaTracks);
+      html += `<section class="section"><div class="section-head"><h2>Internet Archive</h2><small>полные MP3 · CC/общественное достояние</small></div>
+        <div class="rows">${iaTracks.map((t, i) => trackRow(t, iid, i)).join('')}</div></section>`;
+    }
+    if (tracks.length) {
+      const id = registerQueue(tracks);
+      html += `<section class="section"><div class="section-head"><h2>Каталог</h2><small>${tracks.length} · iTunes, превью 30 сек</small></div>
+        <div class="rows">${tracks.map((t, i) => trackRow(t, id, i)).join('')}</div></section>`;
     }
     box.innerHTML = html;
   } catch (e) {
