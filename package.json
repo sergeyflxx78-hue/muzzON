@@ -4,7 +4,8 @@
   "private": true,
   "description": "muzzON — личный стриминговый плеер (PWA + Capacitor APK)",
   "scripts": {
-    "cap:sync": "npx cap sync android",
+    "cap:prepare": "mkdir -p www && cp index.html styles.css app.js sw.js manifest.webmanifest www/ && cp -r icons www/",
+    "cap:sync": "npm run cap:prepare && npx cap sync android",
     "cap:apk": "npx cap sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {

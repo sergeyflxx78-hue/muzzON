@@ -1,7 +1,7 @@
 {
   "appId": "app.muzzonaudio.player",
   "appName": "muzzON",
-  "webDir": ".",
+  "webDir": "www",
   "server": {
     "androidScheme": "https"
   },
