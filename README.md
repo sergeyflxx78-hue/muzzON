@@ -48,6 +48,17 @@ Deezer не отдаёт CORS-заголовок, и браузер блокир
 - `app.js` — каталоги iTunes/Audius, рекомендации, очередь, плейлисты, плеер, IndexedDB для локальных файлов
 - `manifest.webmanifest`, `sw.js`, `icons/icon.svg` — PWA
 
+## APK через GitHub Actions
+
+В репозитории есть workflow **Build APK** (`.github/workflows/build-apk.yml`):
+на каждый пуш в `main` (или вручную: вкладка Actions → Build APK → Run workflow)
+он собирает Capacitor-обёртку (`capacitor.config.json`, `package.json`) и выкладывает
+`app-debug.apk` в артефакт **muzzON-debug-apk**. Скачай zip из артефакта, распакуй,
+перекинь APK на телефон и установи (разрешив установку из неизвестных источников).
+Debug-подписи для личного пользования достаточно; приложение работает автономно,
+а каталоги (iTunes/Audius/Internet Archive) грузятся с сети, локальные файлы —
+из IndexedDB внутри приложения.
+
 ## Если каталог iTunes недоступен
 
 Приложение автоматически переключается на демо-треки SoundHelix, чтобы плеер
