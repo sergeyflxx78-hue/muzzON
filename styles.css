@@ -12,7 +12,7 @@ body{
 body::before{content:"";position:fixed;inset:0;background:
   radial-gradient(700px 420px at 20% -5%,rgba(167,139,250,.22),transparent 60%),
   radial-gradient(700px 420px at 90% 110%,rgba(217,70,239,.16),transparent 60%);pointer-events:none}
-.phone{position:relative;width:min(430px,100%);height:100dvh;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+.phone{position:relative;width:min(430px,100%);height:100dvh;background:var(--bg);display:flex;flex-direction:column;overflow:hidden;padding-top:env(safe-area-inset-top)}
 @media(min-width:700px){.phone{height:min(932px,100dvh);margin:auto;border-radius:36px;border:1px solid var(--line);box-shadow:0 30px 90px rgba(0,0,0,.65)}}
 
 #app{flex:1;overflow-y:auto;overflow-x:hidden;padding-bottom:calc(var(--mini) + var(--tabbar) + 18px);scrollbar-width:none}
@@ -192,7 +192,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:28px;cursor:point
 .btn.primary{background:var(--accent);color:var(--accent-ink)}
 .btn.danger-ghost{background:none;color:#ff7a7a;border:1px solid rgba(255,122,122,.4)}
 
-.update-bar{position:absolute;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;z-index:65;display:flex;align-items:center;gap:10px;
+.update-bar{position:absolute;top:12px;left:12px;right:12px;z-index:65;display:flex;align-items:center;gap:10px;
   background:rgba(42,24,80,.97);border:1px solid rgba(200,241,105,.5);border-radius:16px;padding:12px 14px;font-size:14px;box-shadow:0 16px 44px rgba(0,0,0,.55);animation:up .25s ease}
 .update-bar[hidden]{display:none}
 .update-bar span{flex:1;line-height:1.35}

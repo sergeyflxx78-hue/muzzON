@@ -39,7 +39,7 @@ function pushHistory(track) {
    живут на origin приложения, поэтому обновление = переход на веб-версию
    (один тап по баннеру), дальше приложение само подтягивает свежий код.
    Релиз: поднять APP_VERSION здесь и version в version.json одним коммитом. */
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const REMOTE_MANIFEST_URL = 'https://sergeyflxx78-hue.github.io/muzzON/version.json';
 const REMOTE_APP_URL = 'https://sergeyflxx78-hue.github.io/muzzON/';
 function semverGreater(a, b) {
@@ -52,6 +52,17 @@ function semverGreater(a, b) {
 }
 function isNativeApp() {
   try { return !!(window.Capacitor?.isNativePlatform?.()); } catch (e) { return false; }
+}
+/* Статус-бар: тёмно-фиолетовый фон, светлые иконки, WebView не залезает под него.
+   Дополняется CSS padding-top: env(safe-area-inset-top) на .phone. */
+async function applyStatusBar() {
+  const SB = window.Capacitor?.Plugins?.StatusBar;
+  if (!SB) return;
+  try {
+    await SB.setStyle({ style: 'LIGHT' });
+    await SB.setBackgroundColor({ color: '#150826' });
+    await SB.setOverlaysWebView({ overlay: false });
+  } catch (e) { /* старый WebView — поможет CSS safe-area */ }
 }
 async function checkForRemoteUpdate() {
   if (!isNativeApp()) return; // в обычном браузере уже открыта актуальная веб-версия
@@ -1025,6 +1036,7 @@ $('#file-input').addEventListener('change', async (e) => {
 renderLibrary();
 renderSearchHome();
 loadCatalog();
+applyStatusBar();
 checkForRemoteUpdate();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ });
