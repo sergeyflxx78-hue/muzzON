@@ -34,6 +34,48 @@ function pushHistory(track) {
   save();
 }
 
+/* ---------- дистанционное обновление установленного приложения ----------
+   Веб-версия на GitHub Pages всегда актуальна. В APK localStorage/IndexedDB
+   живут на origin приложения, поэтому обновление = переход на веб-версию
+   (один тап по баннеру), дальше приложение само подтягивает свежий код.
+   Релиз: поднять APP_VERSION здесь и version в version.json одним коммитом. */
+const APP_VERSION = '1.1.0';
+const REMOTE_MANIFEST_URL = 'https://sergeyflxx78-hue.github.io/muzzON/version.json';
+const REMOTE_APP_URL = 'https://sergeyflxx78-hue.github.io/muzzON/';
+function semverGreater(a, b) {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+function isNativeApp() {
+  try { return !!(window.Capacitor?.isNativePlatform?.()); } catch (e) { return false; }
+}
+async function checkForRemoteUpdate() {
+  if (!isNativeApp()) return; // в обычном браузере уже открыта актуальная веб-версия
+  let manifest;
+  try {
+    const r = await fetch(REMOTE_MANIFEST_URL, { cache: 'no-store' });
+    if (!r.ok) return;
+    manifest = await r.json();
+  } catch (e) { return; } // офлайн — просто работаем дальше
+  const latest = String(manifest.version || '');
+  if (!latest || !semverGreater(latest, APP_VERSION)) return;
+  let dismissed = '';
+  try { dismissed = localStorage.getItem('muzzon-dismissed-update') || ''; } catch (e) { /* ignore */ }
+  if (dismissed === latest) return;
+  const bar = $('#update-bar');
+  $('#update-text').textContent = `Доступна новая версия muzzON ${latest} (у тебя ${APP_VERSION})`;
+  bar.hidden = false;
+  $('#update-btn').onclick = () => { location.href = String(manifest.url || REMOTE_APP_URL); };
+  $('#update-dismiss').onclick = () => {
+    bar.hidden = true;
+    try { localStorage.setItem('muzzon-dismissed-update', latest); } catch (e) { /* ignore */ }
+  };
+}
+
 /* ---------- локальные файлы с телефона (IndexedDB) ---------- */
 let idbDb = null;
 function idbOpen() {
@@ -294,7 +336,12 @@ function renderHome() {
     ? `Собрали по твоим лайкам: ${likedArtists.join(', ')} — и добавили популярное.`
     : 'Рекомендации по популярным трекам. Ставь лайки — подборка станет персональной.';
 
-  let html = `<h2 class="greet">${greeting()}</h2><p class="sub">${esc(sub)}</p>`;
+  let html = `<h2 class="greet">${greeting()}</h2><p class="sub">${esc(sub)}</p>
+  <button class="stream-cta" id="btn-stream">
+    <span class="stream-ico">▶</span>
+    <span class="stream-txt"><strong>Мой стрим</strong><small>бесконечный поток по рекомендациям и твоим лайкам</small></span>
+    <span class="stream-arrow">›</span>
+  </button>`;
   if (hero) {
     html += `<div class="hero" data-play data-queue="${gid}" data-index="0" role="button" tabindex="0">
       <img src="${esc(coverOf(hero))}" alt="">
@@ -322,6 +369,8 @@ function renderHome() {
   }
   $('#home-content').innerHTML = html;
   $('#home-status')?.remove();
+  const streamBtn = $('#btn-stream');
+  if (streamBtn) streamBtn.onclick = startStream;
 }
 
 async function loadCatalog() {
@@ -618,11 +667,51 @@ function confirmDeletePlaylist(id) {
 }
 
 /* ---------- плеер ---------- */
-function playTracks(tracks, index, name = 'Очередь') {
+function playTracks(tracks, index, name = 'Очередь', stream = false) {
   if (!tracks.length) return;
+  streamMode = stream;
   queueTracks = tracks.slice();
   queueName = name;
   playAt(Math.max(0, Math.min(index, tracks.length - 1)));
+}
+
+/* ---------- мой стрим: бесконечный поток рекомендаций + лайков ---------- */
+let streamMode = false;
+function shuffleArr(a) {
+  const x = a.slice();
+  for (let i = x.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [x[i], x[j]] = [x[j], x[i]]; }
+  return x;
+}
+function buildStreamBatch(exclude = new Set()) {
+  const liked = shuffleArr(state.liked.filter((t) => !exclude.has(t.id)));
+  const seen = new Set();
+  const recoSide = [...recoTracks, ...chartTracks]
+    .filter((t) => !exclude.has(t.id))
+    .filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
+  const out = [];
+  let li = 0, ri = 0;
+  while (ri < recoSide.length || li < liked.length) {
+    for (let k = 0; k < 3 && ri < recoSide.length; k++) out.push(recoSide[ri++]);
+    if (li < liked.length) out.push(liked[li++]);
+  }
+  return out;
+}
+function startStream() {
+  if (!chartsReady) { toast('Рекомендации ещё загружаются…'); return; }
+  const batch = buildStreamBatch();
+  if (!batch.length) { toast('Нечего запускать: послушай что-нибудь или поставь лайки ♡'); return; }
+  playTracks(batch, 0, 'Мой стрим', true);
+  openPlayer(true);
+  toast(state.liked.length ? 'Мой стрим: рекомендации + твои лайки ♡' : 'Мой стрим: рекомендации. Ставь лайки — стрим станет персональнее');
+}
+function extendStream() {
+  const recent = new Set(queueTracks.slice(-15).map((t) => t.id));
+  let batch = buildStreamBatch(recent);
+  if (!batch.length) batch = buildStreamBatch();
+  if (!batch.length) return;
+  queueTracks.push(...batch);
+  if (queueIndex > 30) { const cut = queueIndex - 20; queueTracks.splice(0, cut); queueIndex -= cut; }
+  renderQueue();
 }
 function playAt(index) {
   queueIndex = index;
@@ -693,7 +782,13 @@ function nextIndex() {
 function nextTrack(manual) {
   let n = nextIndex();
   if (n === -1) {
-    if (manual || repeatMode === 1) n = 0; else { audio.pause(); updatePlayerUI(); return; }
+    if (streamMode) {
+      extendStream();
+      n = queueIndex + 1;
+      if (n >= queueTracks.length) { audio.pause(); updatePlayerUI(); return; }
+    }
+    else if (manual || repeatMode === 1) n = 0;
+    else { audio.pause(); updatePlayerUI(); return; }
   }
   playAt(n);
 }
@@ -914,6 +1009,7 @@ $('#file-input').addEventListener('change', async (e) => {
 renderLibrary();
 renderSearchHome();
 loadCatalog();
+checkForRemoteUpdate();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => { /* ignore */ });
 }
