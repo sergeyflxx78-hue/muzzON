@@ -35,13 +35,13 @@ function pushHistory(track) {
 }
 
 /* ---------- дистанционное обновление установленного приложения ----------
-   Веб-версия на GitHub Pages всегда актуальна. В APK localStorage/IndexedDB
-   живут на origin приложения, поэтому обновление = переход на веб-версию
-   (один тап по баннеру), дальше приложение само подтягивает свежий код.
-   Релиз: поднять APP_VERSION здесь и version в version.json одним коммитом. */
-const APP_VERSION = '1.2.1';
-const REMOTE_MANIFEST_URL = 'https://sergeyflxx78-hue.github.io/muzzON/version.json';
-const REMOTE_APP_URL = 'https://sergeyflxx78-hue.github.io/muzzON/';
+   При запуске проверяем последний релиз на GitHub (Releases API). Если версия
+   новее — баннер «Обновить»: нативный плагин AppUpdater скачивает APK прямо
+   в приложении (с прогрессом) и открывает системный установщик.
+   В старых сборках без плагина кнопка просто ведёт на страницу релиза.
+   Релиз: поднять APP_VERSION здесь и version в version.json, тег vX.Y.Z. */
+const APP_VERSION = '1.3.0';
+const RELEASES_API = 'https://api.github.com/repos/sergeyflxx78-hue/muzzON/releases/latest';
 function semverGreater(a, b) {
   const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -66,21 +66,46 @@ async function applyStatusBar() {
 }
 async function checkForRemoteUpdate() {
   if (!isNativeApp()) return; // в обычном браузере уже открыта актуальная веб-версия
-  let manifest;
+  let rel;
   try {
-    const r = await fetch(REMOTE_MANIFEST_URL, { cache: 'no-store' });
+    const r = await fetch(RELEASES_API, { headers: { 'Accept': 'application/vnd.github+json' } });
     if (!r.ok) return;
-    manifest = await r.json();
+    rel = await r.json();
   } catch (e) { return; } // офлайн — просто работаем дальше
-  const latest = String(manifest.version || '');
+  const latest = String(rel.tag_name || '').replace(/^v/, '');
   if (!latest || !semverGreater(latest, APP_VERSION)) return;
   let dismissed = '';
   try { dismissed = localStorage.getItem('muzzon-dismissed-update') || ''; } catch (e) { /* ignore */ }
   if (dismissed === latest) return;
+  const asset = (rel.assets || []).find((a) => a.name === 'app-debug.apk') || (rel.assets || [])[0];
   const bar = $('#update-bar');
+  const btn = $('#update-btn');
   $('#update-text').textContent = `Доступна новая версия muzzON ${latest} (у тебя ${APP_VERSION})`;
   bar.hidden = false;
-  $('#update-btn').onclick = () => { location.href = String(manifest.url || REMOTE_APP_URL); };
+  btn.disabled = false;
+  btn.textContent = 'Обновить';
+  btn.onclick = async () => {
+    const P = window.Capacitor?.Plugins?.AppUpdater;
+    const url = asset?.browser_download_url;
+    if (P && url) {
+      btn.disabled = true;
+      btn.textContent = 'Скачивание…';
+      let handle = null;
+      try {
+        handle = await P.addListener('downloadProgress', (ev) => { btn.textContent = `Скачивание ${ev.percent}%`; });
+        await P.updateFromUrl({ url });
+        btn.textContent = 'Открываем установщик…';
+      } catch (e) {
+        toast('Не удалось скачать обновление: ' + (e?.message || e));
+        btn.disabled = false;
+        btn.textContent = 'Обновить';
+      } finally {
+        try { await handle?.remove(); } catch (e) { /* ignore */ }
+      }
+    } else {
+      location.href = rel.html_url || 'https://github.com/sergeyflxx78-hue/muzzON/releases/latest';
+    }
+  };
   $('#update-dismiss').onclick = () => {
     bar.hidden = true;
     try { localStorage.setItem('muzzon-dismissed-update', latest); } catch (e) { /* ignore */ }

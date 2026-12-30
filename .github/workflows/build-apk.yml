@@ -46,7 +46,8 @@ jobs:
           cp -r icons www/
 
       - name: Add Android platform (Capacitor)
-        run: npx cap add android
+        # android/ теперь в репозитории (с нативным плагином AppUpdater) — добавляем только если отсутствует
+        run: if [ ! -d android ]; then npx cap add android; fi
 
       - name: Generate launcher icons (best effort)
         continue-on-error: true
