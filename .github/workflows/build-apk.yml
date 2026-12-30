@@ -48,8 +48,8 @@ jobs:
         continue-on-error: true
         run: >-
           npx capacitor-assets generate --android
-          --iconBackgroundColor '#150826'
-          --iconBackgroundColorDark '#150826'
+          --iconBackgroundColor '#d9ff5c'
+          --iconBackgroundColorDark '#d9ff5c'
 
       - name: Sync web assets
         run: npx cap sync android

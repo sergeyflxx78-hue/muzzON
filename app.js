@@ -12,7 +12,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 /* ---------- хранилище ---------- */
 const KEY = 'muzzon-state-v1';
-let state = { liked: [], playlists: [], history: [], queries: [] };
+let state = { liked: [], playlists: [], history: [], queries: [], fullOnly: false };
 try { state = { ...state, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch (e) { /* ignore */ }
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } };
 
@@ -39,7 +39,7 @@ function pushHistory(track) {
    живут на origin приложения, поэтому обновление = переход на веб-версию
    (один тап по баннеру), дальше приложение само подтягивает свежий код.
    Релиз: поднять APP_VERSION здесь и version в version.json одним коммитом. */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const REMOTE_MANIFEST_URL = 'https://sergeyflxx78-hue.github.io/muzzON/version.json';
 const REMOTE_APP_URL = 'https://sergeyflxx78-hue.github.io/muzzON/';
 function semverGreater(a, b) {
@@ -414,7 +414,12 @@ const GENRES = [
   ['Русский рэп', 'русский рэп', 'linear-gradient(135deg,#c8f169,#16a34a)'],
 ];
 function renderSearchHome() {
-  let html = '';
+  const chipOn = 'style="background:var(--accent);color:var(--accent-ink);font-weight:800;border-color:transparent"';
+  let html = `<p style="color:var(--muted);font-size:13px;margin-bottom:12px;line-height:1.5">Полные треки — блоки <b style="color:var(--text)">Audius</b> и <b style="color:var(--text)">Internet Archive</b> (бейдж FULL). Блок iTunes ниже — превью по 30 сек.</p>
+  <div class="chips">
+    <button class="chip" data-full-toggle="all" ${!state.fullOnly ? chipOn : ''}>Все источники</button>
+    <button class="chip" data-full-toggle="full" ${state.fullOnly ? chipOn : ''}>Только полные</button>
+  </div>`;
   if (state.queries.length) {
     html += `<div class="section-head"><h2>Недавние запросы</h2></div><div class="chips">` +
       state.queries.map((q) => `<button class="chip" data-genre="${esc(q)}">${esc(q)}</button>`).join('') + `</div>`;
@@ -441,7 +446,7 @@ async function runSearch(q) {
     if (auRes.status === 'rejected' && iaRes.status === 'rejected' && itRes.status === 'rejected') throw new Error('all catalogs failed');
     const auTracks = auRes.status === 'fulfilled' ? auRes.value : [];
     const iaTracks = iaRes.status === 'fulfilled' ? iaRes.value : [];
-    const tracks = itRes.status === 'fulfilled' ? itRes.value : [];
+    const tracks = (!state.fullOnly && itRes.status === 'fulfilled') ? itRes.value : [];
     if (!auTracks.length && !iaTracks.length && !tracks.length) {
       box.innerHTML = `<div class="empty"><span class="big">⌕</span>Ничего не нашлось по «${esc(q)}».<br>Попробуй другое название или артиста.</div>`;
       return;
@@ -684,15 +689,17 @@ function shuffleArr(a) {
 }
 function buildStreamBatch(exclude = new Set()) {
   const liked = shuffleArr(state.liked.filter((t) => !exclude.has(t.id)));
+  const audius = shuffleArr(audiusTracks.filter((t) => !exclude.has(t.id)));
   const seen = new Set();
   const recoSide = [...recoTracks, ...chartTracks]
     .filter((t) => !exclude.has(t.id))
     .filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true)));
   const out = [];
-  let li = 0, ri = 0;
-  while (ri < recoSide.length || li < liked.length) {
-    for (let k = 0; k < 3 && ri < recoSide.length; k++) out.push(recoSide[ri++]);
+  let li = 0, ri = 0, ai = 0;
+  while (ri < recoSide.length || li < liked.length || ai < audius.length) {
+    for (let k = 0; k < 2 && ri < recoSide.length; k++) out.push(recoSide[ri++]);
     if (li < liked.length) out.push(liked[li++]);
+    if (ai < audius.length) out.push(audius[ai++]); // полные треки Audius в потоке
   }
   return out;
 }
@@ -929,6 +936,15 @@ document.addEventListener('click', (e) => {
 
   const openPl = e.target.closest('[data-open-playlist]');
   if (openPl) { openPlaylist(openPl.dataset.openPlaylist); return; }
+
+  const fullToggle = e.target.closest('[data-full-toggle]');
+  if (fullToggle) {
+    state.fullOnly = fullToggle.dataset.fullToggle === 'full';
+    save();
+    const q = $('#search-input').value.trim();
+    if (q) runSearch(q); else renderSearchHome();
+    return;
+  }
 
   const genre = e.target.closest('[data-genre]');
   if (genre) {
