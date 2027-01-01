@@ -88,6 +88,7 @@ img{background:var(--panel2)}
 @keyframes eq{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
 .row .dur{color:var(--muted);font-size:13px}
 .full-badge{font-size:10px;font-weight:800;letter-spacing:.05em;color:var(--accent);border:1px solid rgba(200,241,105,.45);border-radius:999px;padding:2px 7px;flex:0 0 auto}
+.q-badge{font-size:10px;font-weight:700;letter-spacing:.03em;color:#ddd3f5;border:1px solid rgba(167,139,250,.55);background:rgba(167,139,250,.14);border-radius:999px;padding:2px 7px;flex:0 0 auto;white-space:nowrap}
 .row .more{color:var(--muted);font-size:18px;padding:6px}
 
 .search-box{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:0 8px 0 16px;margin-bottom:16px}

@@ -40,7 +40,7 @@ function pushHistory(track) {
    в приложении (с прогрессом) и открывает системный установщик.
    В старых сборках без плагина кнопка просто ведёт на страницу релиза.
    Релиз: поднять APP_VERSION здесь и version в version.json, тег vX.Y.Z. */
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const RELEASES_API = 'https://api.github.com/repos/sergeyflxx78-hue/muzzON/releases/latest';
 function semverGreater(a, b) {
   const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
@@ -156,8 +156,15 @@ async function idbDel(id) {
 }
 const fileReferenced = (fid) =>
   state.liked.some((t) => t.fileId === fid) || state.playlists.some((p) => p.tracks.some((t) => t.fileId === fid));
-async function cleanupFile(fid) { if (fid && !fileReferenced(fid)) await idbDel(fid); }
+async function cleanupFile(fid) {
+  if (!fid || fileReferenced(fid)) return;
+  await idbDel(fid);
+  await idbDel(fid + ':cover');
+  const u = coverUrlCache.get(fid + ':cover');
+  if (u) { URL.revokeObjectURL(u); coverUrlCache.delete(fid + ':cover'); }
+}
 const localUrls = new Map();
+const coverUrlCache = new Map(); // coverFileId -> blob: URL (обложки локальных файлов)
 async function srcForTrack(track) {
   if (!track.fileId) return track.preview || null;
   if (localUrls.has(track.fileId)) return localUrls.get(track.fileId);
@@ -178,10 +185,190 @@ function probeDuration(file) {
   });
 }
 
+/* ---------- метаданные локальных файлов: обложка и теги из самого файла ----------
+   Парсим ID3v2 (MP3), Vorbis-картинку (FLAC) и covr-атом (M4A/MP4) — только
+   первые/последние мегабайты файла, сам трек целиком в память не грузим. */
+const _u32be = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+const _synchsafe = (b, o) => ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f);
+function _decodeText(bytes, enc) {
+  try {
+    if (enc === 3) return new TextDecoder('utf-8').decode(bytes);
+    if (enc === 0) return new TextDecoder('iso-8859-1').decode(bytes);
+    if (enc === 1 || enc === 2) return new TextDecoder('utf-16le').decode(bytes).replace(/^\uFEFF/, '');
+  } catch (e) { /* ignore */ }
+  return '';
+}
+function _cstr(bytes, start, end, enc) {
+  if (enc === 1 || enc === 2) {
+    for (let i = start; i + 1 < end; i += 2) if (!bytes[i] && !bytes[i + 1]) return { text: _decodeText(bytes.slice(start, i), enc), next: i + 2 };
+    return { text: _decodeText(bytes.slice(start, end), enc), next: end };
+  }
+  for (let i = start; i < end; i++) if (!bytes[i]) return { text: _decodeText(bytes.slice(start, i), enc), next: i + 1 };
+  return { text: _decodeText(bytes.slice(start, end), enc), next: end };
+}
+async function _parseID3(file) {
+  const head = new Uint8Array(await file.slice(0, 10).arrayBuffer());
+  if (head.length < 10 || head[0] !== 0x49 || head[1] !== 0x44 || head[2] !== 0x33) return null;
+  const major = head[3];
+  const tagSize = _synchsafe(head, 6);
+  const limit = Math.min(file.size, 10 + tagSize, 10 + 8 * 1024 * 1024);
+  const buf = new Uint8Array(await file.slice(0, limit).arrayBuffer());
+  const tags = {};
+  let cover = null;
+  const frame = (id, s, e) => {
+    if (id === 'APIC' || id === 'PIC') {
+      const enc = buf[s];
+      let p = s + 1;
+      let mime = 'image/jpeg';
+      if (id === 'APIC') {
+        const m = _cstr(buf, p, e, 0); mime = m.text || mime; p = m.next;
+      } else {
+        const fmt = String.fromCharCode(buf[p] || 0, buf[p + 1] || 0, buf[p + 2] || 0).toUpperCase();
+        mime = fmt === 'PNG' ? 'image/png' : 'image/jpeg'; p += 3;
+      }
+      p += 1; // тип картинки
+      p = _cstr(buf, p, e, enc).next; // описание
+      if (p < e) cover = new Blob([buf.slice(p, e)], { type: mime });
+    } else if (id === 'TIT2' || id === 'TT2') {
+      tags.title = _decodeText(buf.slice(s + 1, e), buf[s]).replace(/\0.*$/s, '').trim();
+    } else if (id === 'TPE1' || id === 'TP1') {
+      tags.artist = _decodeText(buf.slice(s + 1, e), buf[s]).replace(/\0.*$/s, '').trim();
+    } else if (id === 'TALB' || id === 'TAL') {
+      tags.album = _decodeText(buf.slice(s + 1, e), buf[s]).replace(/\0.*$/s, '').trim();
+    }
+  };
+  let off = 10;
+  if (major === 2) {
+    while (off + 6 <= buf.length) {
+      const id = String.fromCharCode(buf[off], buf[off + 1], buf[off + 2]);
+      const sz = (buf[off + 3] << 16) | (buf[off + 4] << 8) | buf[off + 5];
+      if (!sz) break;
+      frame(id, off + 6, Math.min(buf.length, off + 6 + sz));
+      off += 6 + sz;
+    }
+  } else {
+    while (off + 10 <= buf.length) {
+      const id = String.fromCharCode(buf[off], buf[off + 1], buf[off + 2], buf[off + 3]);
+      if (!id.trim()) break;
+      const sz = major === 4 ? _synchsafe(buf, off + 4) : _u32be(buf, off + 4);
+      if (!sz) break;
+      frame(id, off + 10, Math.min(buf.length, off + 10 + sz));
+      off += 10 + sz;
+    }
+  }
+  return { tags, cover };
+}
+async function _parseFLAC(file) {
+  const buf = new Uint8Array(await file.slice(0, Math.min(file.size, 4 * 1024 * 1024)).arrayBuffer());
+  if (buf.length < 8 || buf[0] !== 0x66 || buf[1] !== 0x4c || buf[2] !== 0x61 || buf[3] !== 0x43) return null;
+  const tags = {};
+  let cover = null;
+  let off = 4;
+  while (off + 4 <= buf.length) {
+    const last = buf[off] & 0x80;
+    const type = buf[off] & 0x7f;
+    const len = (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
+    const s = off + 4, e = Math.min(buf.length, s + len);
+    if (type === 4) { // Vorbis-комментарий
+      let p = s;
+      const rd32 = () => { const v = (buf[p] | (buf[p + 1] << 8) | (buf[p + 2] << 16) | (buf[p + 3] << 24)) >>> 0; p += 4; return v; };
+      if (p + 4 <= e) {
+        p += rd32();
+        const count = p + 4 <= e ? rd32() : 0;
+        const dec = new TextDecoder('utf-8');
+        for (let i = 0; i < count && p + 4 <= e; i++) {
+          const clen = rd32();
+          const text = dec.decode(buf.slice(p, Math.min(e, p + clen)));
+          p += clen;
+          const eq = text.indexOf('=');
+          if (eq > 0) {
+            const key = text.slice(0, eq).toUpperCase(), val = text.slice(eq + 1).trim();
+            if (key === 'TITLE') tags.title = val;
+            else if (key === 'ARTIST') tags.artist = val;
+            else if (key === 'ALBUM') tags.album = val;
+          }
+        }
+      }
+    } else if (type === 6) { // METADATA_BLOCK_PICTURE
+      let p = s;
+      const rd = () => { const v = _u32be(buf, p); p += 4; return v; };
+      if (p + 4 <= e) {
+        p += 4; // тип картинки
+        const mimeLen = rd();
+        const mime = new TextDecoder('iso-8859-1').decode(buf.slice(p, p + mimeLen)); p += mimeLen;
+        const descLen = rd(); p += descLen + 16; // описание + width/height/depth/colors
+        const dataLen = rd();
+        if (dataLen > 0 && p + dataLen <= e) cover = new Blob([buf.slice(p, p + dataLen)], { type: mime || 'image/jpeg' });
+      }
+    }
+    off = s + len;
+    if (last) break;
+  }
+  return { tags, cover };
+}
+async function _parseMP4(file) {
+  const scan = (buf) => {
+    for (let i = 0; i + 24 <= buf.length; i++) {
+      if (buf[i] === 0x63 && buf[i + 1] === 0x6f && buf[i + 2] === 0x76 && buf[i + 3] === 0x72) { // 'covr'
+        const dataAt = i + 4;
+        if (String.fromCharCode(buf[dataAt + 4], buf[dataAt + 5], buf[dataAt + 6], buf[dataAt + 7]) !== 'data') continue;
+        const size = _u32be(buf, dataAt);
+        const imgLen = size - 16;
+        const kind = buf[dataAt + 11];
+        const imgStart = dataAt + 16;
+        if (imgLen > 0 && imgStart + imgLen <= buf.length) {
+          return new Blob([buf.slice(imgStart, imgStart + imgLen)], { type: kind === 14 ? 'image/png' : 'image/jpeg' });
+        }
+      }
+    }
+    return null;
+  };
+  const headLen = Math.min(file.size, 4 * 1024 * 1024);
+  let cover = scan(new Uint8Array(await file.slice(0, headLen).arrayBuffer()));
+  if (!cover && file.size > headLen) {
+    cover = scan(new Uint8Array(await file.slice(file.size - headLen).arrayBuffer()));
+  }
+  return cover ? { tags: {}, cover } : null;
+}
+async function extractAudioMeta(file) {
+  const out = { tags: {}, cover: null };
+  for (const parse of [_parseID3, _parseFLAC, _parseMP4]) {
+    try {
+      const r = await parse(file);
+      if (r) {
+        Object.assign(out.tags, Object.fromEntries(Object.entries(r.tags || {}).filter(([, v]) => v)));
+        if (!out.cover && r.cover) out.cover = r.cover;
+        if (out.cover && out.tags.title) break;
+      }
+    } catch (e) { /* формат не подошёл — пробуем следующий */ }
+  }
+  return out;
+}
+async function preloadCovers() {
+  const ids = new Set();
+  const collect = (t) => { if (t.coverFileId) ids.add(t.coverFileId); };
+  state.liked.forEach(collect);
+  state.playlists.forEach((p) => p.tracks.forEach(collect));
+  let loaded = 0;
+  for (const id of ids) {
+    if (coverUrlCache.has(id)) continue;
+    const blob = await idbGet(id);
+    if (blob) { coverUrlCache.set(id, URL.createObjectURL(blob)); loaded++; }
+  }
+  if (loaded) {
+    renderLibrary();
+    if (currentView === 'playlist') renderPlaylistDetail(currentDetail);
+    if (currentView === 'home' && chartsReady) renderHome();
+    if (currentView === 'search') renderSearchHome();
+    if (currentTrack) updatePlayerUI();
+  }
+}
+
 /* ---------- обложки-заглушки для треков без картинки ---------- */
 const coverCache = new Map();
 function coverOf(t) {
-  if (t.cover) return t.cover;
+  if (t.coverFileId && coverUrlCache.has(t.coverFileId)) return coverUrlCache.get(t.coverFileId);
+  if (t.cover && !t.cover.startsWith('blob:')) return t.cover;
   if (coverCache.has(t.id)) return coverCache.get(t.id);
   let h = 0; for (const c of t.id + t.title) h = (h * 31 + c.charCodeAt(0)) % 360;
   const init = (t.title || '?').trim().slice(0, 2).toUpperCase();
@@ -201,6 +388,7 @@ function normItunes(t) {
     cover: (t.artworkUrl100 || '').replace('100x100bb.jpg', '600x600bb.jpg'),
     preview: t.previewUrl,
     duration: t.trackTimeMillis ? Math.round(t.trackTimeMillis / 1000) : 0,
+    q: 'AAC 256k',
   };
 }
 const isPlayableItunes = (t) => t.wrapperType === 'track' && t.kind === 'song' && t.previewUrl;
@@ -245,6 +433,7 @@ function normAudius(t) {
     preview: `https://api.audius.co/v1/tracks/${t.id}/stream?app_name=${AUDIUS_APP}`,
     duration: Math.round(t.duration || 0),
     full: true,
+    q: 'MP3 320k',
   };
 }
 async function audiusTrending(limit = 24) {
@@ -264,21 +453,40 @@ async function iaSearch(q, limit = 8) {
   const docs = j.response?.docs || [];
   const settled = await Promise.allSettled(docs.map(async (d) => {
     const meta = await fetchJSON(`https://archive.org/metadata/${encodeURIComponent(d.identifier)}`);
+    // выбираем лучшее качество: FLAC (lossless) > 320Kbps > VBR/прочий MP3 > OGG
+    const rank = (f) => {
+      const fmt = String(f.format || '');
+      const name = (f.name || '').toLowerCase();
+      if (/flac/i.test(fmt) || name.endsWith('.flac')) return 100;
+      if (/320/.test(fmt)) return 90;
+      if (/256/.test(fmt)) return 80;
+      if (/vbr/i.test(fmt)) return 60;
+      if (name.endsWith('.mp3')) return 50;
+      if (name.endsWith('.ogg')) return 40;
+      return 0;
+    };
     const files = (meta.files || [])
-      .filter((f) => /\.mp3$/i.test(f.name || ''))
-      .sort((a, b) => (parseInt(b.size || '0', 10) - parseInt(a.size || '0', 10)));
+      .filter((f) => /\.(mp3|flac|ogg)$/i.test(f.name || ''))
+      .sort((a, b) => (rank(b) - rank(a)) || (parseInt(b.size || '0', 10) - parseInt(a.size || '0', 10)));
     const file = files[0];
-    if (!file) throw new Error('no mp3 in item');
+    if (!file) throw new Error('no audio file in item');
     const path = file.name.split('/').map(encodeURIComponent).join('/');
+    const fmt = String(file.format || '');
+    const q = /flac/i.test(fmt) || /\.flac$/i.test(file.name) ? 'FLAC'
+      : /320/.test(fmt) ? 'MP3 320k'
+      : /256/.test(fmt) ? 'MP3 256k'
+      : /vbr/i.test(fmt) ? 'MP3 VBR'
+      : (file.name.match(/\.(\w+)$/)?.[1] || 'MP3').toUpperCase();
     return {
       id: 'ia' + d.identifier,
-      title: iaText(d.title) || file.name.replace(/\.mp3$/i, ''),
+      title: iaText(d.title) || file.name.replace(/\.[^.]+$/, ''),
       artist: iaText(d.creator) || 'Internet Archive',
       album: 'Internet Archive · CC/PD',
       cover: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
       preview: `https://archive.org/download/${encodeURIComponent(d.identifier)}/${path}`,
       duration: 0,
       full: true,
+      q,
     };
   }));
   return settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
@@ -327,6 +535,7 @@ function trackRow(t, qid, i, from = '') {
     <div class="meta"><strong>${esc(t.title)}</strong><small>${esc(t.artist)}</small></div>
     ${playing && !audio.paused ? eqHtml() : ''}
     ${t.full ? '<span class="full-badge">FULL</span>' : ''}
+    ${t.q ? `<span class="q-badge">${esc(t.q)}</span>` : ''}
     ${t.duration ? `<span class="dur">${fmt(t.duration)}</span>` : ''}
     <button class="more" data-options data-track='${esc(JSON.stringify(t))}' data-from="${esc(from)}" aria-label="Действия с треком">•••</button>
   </div>`;
@@ -625,7 +834,7 @@ function openAddByUrlSheet() {
     let ok = false;
     try { const u = new URL(url); ok = u.protocol === 'http:' || u.protocol === 'https:'; } catch (e) { /* ignore */ }
     if (!title || !ok) { toast('Укажи название и прямую http(s)-ссылку на файл'); return; }
-    const track = { id: 'u' + uid(), title, artist, album: '', cover: '', preview: url, duration: 0, full: true };
+    const track = { id: 'u' + uid(), title, artist, album: '', cover: '', preview: url, duration: 0, full: true, q: 'FILE' };
     const p = ensureMyMusic();
     if (!p.tracks.some((t) => t.id === track.id)) p.tracks.unshift(track);
     save(); renderLibrary(); closeSheet();
@@ -733,9 +942,9 @@ function buildStreamBatch(exclude = new Set()) {
   const out = [];
   let li = 0, ri = 0, ai = 0;
   while (ri < recoSide.length || li < liked.length || ai < audius.length) {
-    for (let k = 0; k < 2 && ri < recoSide.length; k++) out.push(recoSide[ri++]);
-    if (li < liked.length) out.push(liked[li++]);
-    if (ai < audius.length) out.push(audius[ai++]); // полные треки Audius в потоке
+    if (ri < recoSide.length) out.push(recoSide[ri++]); // 1 превью-рекомендация…
+    if (li < liked.length) out.push(liked[li++]);        // …1 лайк…
+    for (let k = 0; k < 2 && ai < audius.length; k++) out.push(audius[ai++]); // …2 полных 320k
   }
   return out;
 }
@@ -860,7 +1069,7 @@ function updatePlayerUI() {
   $('#player-cover').src = coverOf(t);
   $('#player-bg').style.backgroundImage = `url(${coverOf(t)})`;
   $('#player-title').textContent = t.title;
-  $('#player-artist').textContent = t.artist + (t.album ? ` · ${t.album}` : '');
+  $('#player-artist').textContent = t.artist + (t.album ? ` · ${t.album}` : '') + (t.q ? ` · ${t.q}` : '');
   $('#player-from').textContent = queueName;
   const icon = audio.paused ? '▶' : '❚❚';
   $('#mini-toggle').textContent = icon;
@@ -1046,6 +1255,22 @@ $('#file-input').addEventListener('change', async (e) => {
       delete track.fileId;
     }
     try { track.duration = await probeDuration(f); } catch (err) { /* длительность необязательна */ }
+    // обложка и теги — автоматически из метаданных самого файла
+    const ext = (f.name.match(/\.(\w+)$/)?.[1] || '').toUpperCase();
+    track.q = ext === 'FLAC' ? 'FLAC' : ext;
+    try {
+      const meta = await extractAudioMeta(f);
+      if (meta.tags.title) track.title = meta.tags.title;
+      if (meta.tags.artist) track.artist = meta.tags.artist;
+      if (meta.tags.album) track.album = meta.tags.album;
+      if (meta.cover) {
+        try {
+          await idbPut(id + ':cover', meta.cover);
+          track.coverFileId = id + ':cover';
+          coverUrlCache.set(id + ':cover', URL.createObjectURL(meta.cover));
+        } catch (e) { /* обложка не сохранилась — останется заглушка */ }
+      }
+    } catch (e) { /* метаданные не прочитались — трек всё равно добавлен */ }
     p.tracks.unshift(track);
     added.push(track);
   }
@@ -1061,6 +1286,7 @@ $('#file-input').addEventListener('change', async (e) => {
 renderLibrary();
 renderSearchHome();
 loadCatalog();
+preloadCovers();
 applyStatusBar();
 checkForRemoteUpdate();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
